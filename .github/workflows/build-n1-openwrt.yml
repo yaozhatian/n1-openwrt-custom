@@ -1,0 +1,150 @@
+name: Build Phicomm N1 Custom OpenWrt
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'N1 打包内核版本（推荐 6.6.y 或 6.1.y，Wi-Fi 驱动稳定）'
+        required: true
+        default: '6.6.y'
+        type: choice
+        options:
+          - '6.6.y'
+          - '6.1.y'
+          - '6.12.y'
+      wifi_ssid:
+        description: '默认 5G Wi-Fi 名称（留空使用 N1-OpenWrt-5G）'
+        required: false
+        default: 'N1-OpenWrt-5G'
+      wifi_key:
+        description: '默认 5G Wi-Fi 密码（至少 8 位）'
+        required: false
+        default: '12345678'
+      lan_ip:
+        description: '默认后台管理 IP（LAN 网段网关）'
+        required: false
+        default: '192.168.10.1'
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/immortalwrt/immortalwrt
+  REPO_BRANCH: openwrt-23.05
+  CONFIG_FILE: config/n1.config
+  DIY_P1_SH: scripts/diy-part1.sh
+  DIY_P2_SH: scripts/diy-part2.sh
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout 自定义配置仓库
+        uses: actions/checkout@v4
+
+      - name: 初始化编译环境并清理磁盘空间
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
+            xmlto xxd zlib1g-dev zstd
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "$TZ"
+          df -hT
+
+      - name: 拉取 ImmortalWrt 源码 (${{ env.REPO_BRANCH }})
+        run: |
+          git clone --depth=1 -b $REPO_BRANCH $REPO_URL openwrt
+
+      - name: 更新第三方软件源 (diy-part1.sh)
+        run: |
+          sed -i 's/\r$//' $DIY_P1_SH
+          chmod +x $DIY_P1_SH
+          cd openwrt
+          $GITHUB_WORKSPACE/$DIY_P1_SH
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 载入 N1 定制配置与自定义脚本 (diy-part2.sh)
+        env:
+          CUSTOM_WIFI_SSID: ${{ github.event.inputs.wifi_ssid || 'N1-OpenWrt-5G' }}
+          CUSTOM_WIFI_KEY: ${{ github.event.inputs.wifi_key || '12345678' }}
+          CUSTOM_LAN_IP: ${{ github.event.inputs.lan_ip || '192.168.10.1' }}
+        run: |
+          sed -i 's/\r$//' $DIY_P2_SH $CONFIG_FILE
+          find files -type f -exec sed -i 's/\r$//' {} +
+          chmod +x $DIY_P2_SH
+          cp -r files openwrt/files
+          cp $CONFIG_FILE openwrt/.config
+          cd openwrt
+          $GITHUB_WORKSPACE/$DIY_P2_SH
+          make defconfig
+
+      - name: 下载编译依赖包
+        run: |
+          cd openwrt
+          make download -j$(nproc)
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: 编译 ImmortalWrt RootFS 固件
+        run: |
+          cd openwrt
+          echo -e "$(nproc) 线程开始编译..."
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 打包斐讯 N1 (s905d) 专用 .img 刷机镜像
+        id: package
+        uses: ophub/amlogic-s9xxx-openwrt@main
+        with:
+          openwrt_path: openwrt/bin/targets/*/*/*rootfs.tar.gz
+          openwrt_board: s905d
+          openwrt_kernel: ${{ github.event.inputs.kernel_version || '6.6.y' }}
+          openwrt_ip: ${{ github.event.inputs.lan_ip || '192.168.10.1' }}
+          openwrt_size: 512/2048
+          auto_kernel: false
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 整理并压缩输出镜像
+        id: organize
+        run: |
+          mkdir -p output
+          cp -r ${{ steps.package.outputs.packaged_outputpath }}/* output/
+          ls -lh output/
+          echo "RELEASE_TAG=n1-openwrt-$(date +%Y.%m.%d-%H%M)" >> $GITHUB_ENV
+
+      - name: 上传固件到 Actions Artifacts（保留 14 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phicomm-N1-OpenWrt-${{ env.RELEASE_TAG }}
+          path: output/*
+          retention-days: 14
+
+      - name: 发布到 GitHub Releases（永久保留，方便下载）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Phicomm N1 定制 OpenWrt (${{ env.RELEASE_TAG }})
+          body: |
+            ### 斐讯 N1 (S905D) 极简定制 OpenWrt 固件
+            - **底层系统**: ImmortalWrt `openwrt-23.05`
+            - **打包内核**: `${{ github.event.inputs.kernel_version || '6.6.y' }}`
+            - **网络架构**: 有线网口 (`eth0`) = WAN（接主路由）；板载 5G Wi-Fi (`wlan0`) = LAN（独立 DHCP）
+            - **默认后台**: `http://${{ github.event.inputs.lan_ip || '192.168.10.1' }}`（账号 `root`，默认空密码首次登录请设置）
+            - **默认 5G Wi-Fi**: `${{ github.event.inputs.wifi_ssid || 'N1-OpenWrt-5G' }}` / 密码 `${{ github.event.inputs.wifi_key || '12345678' }}`
+            - **预装代理插件**: `PassWall` + `OpenClash`（已内置 Mihomo 内核；**请勿同时开启**）
+            - **扩展驱动**: 已保留完整 BCM43455 Wi-Fi 驱动，并预留常见 USB 有线（RTL8153/AX88179）及 MT7612U 无线网卡驱动
+          files: output/*
