@@ -138,12 +138,12 @@ jobs:
           # 明确排除冲突默认包，加入完整 Wi-Fi 用户态工具、USB 网卡、PassWall、OpenClash、晶晨宝盒、Argon 中文主题
           # 注：N1 板载 BCM43455 专属驱动与 nvram 固件由下一步 ophub N1 内核包完整注入
           PACKAGES="\
-            -dnsmasq -wpad-basic-mbedtls -wpad-basic-wolfssl \
+            -dnsmasq -wpad-basic-mbedtls -wpad-basic-wolfssl -libustream-mbedtls -libustream-wolfssl \
             dnsmasq-full firewall4 nftables-json iptables-nft ip6tables-nft \
             kmod-nft-tproxy kmod-nft-socket kmod-tun kmod-inet-diag ip-full ipset \
             curl ca-bundle ca-certificates unzip coreutils coreutils-nohup bash \
             libcap libcap-bin ruby ruby-yaml \
-            luci luci-ssl luci-compat luci-lib-ipkg \
+            luci luci-compat luci-lib-ipkg \
             luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-opkg-zh-cn \
             luci-theme-argon \
             wpad-openssl iw iwinfo wireless-regdb \
