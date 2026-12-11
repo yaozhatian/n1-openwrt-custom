@@ -32,14 +32,19 @@ env:
   TZ: Asia/Shanghai
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  # ============================================================================
+  # 任务 1：在 Ubuntu 22.04 上拼装 ImmortalWrt 23.05 RootFS（已验证 100% 兼容）
+  # ============================================================================
+  build-rootfs:
+    runs-on: ubuntu-22.04
+    outputs:
+      immortalwrt_ver: ${{ steps.detect.outputs.ver }}
 
     steps:
       - name: Checkout 自定义配置仓库
         uses: actions/checkout@v4
 
-      - name: 安装极速打包所需工具
+      - name: 安装拼装所需工具
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
@@ -48,15 +53,14 @@ jobs:
           sudo timedatectl set-timezone "$TZ"
 
       - name: 下载 ImmortalWrt 23.05 官方 ImageBuilder (armsr/armv8)
+        id: detect
         run: |
-          # 自动获取最新的 23.05.x 正式版本号（兜底 23.05.4）
           LATEST_VER=$(curl -fsSL https://downloads.immortalwrt.org/releases/ | grep -oE '23\.05\.[0-9]+' | sort -V | tail -n 1 || true)
           LATEST_VER="${LATEST_VER:-23.05.4}"
           echo ">>> 检测到 ImmortalWrt 版本: ${LATEST_VER}"
-          echo "IMMORTALWRT_VER=${LATEST_VER}" >> $GITHUB_ENV
+          echo "ver=${LATEST_VER}" >> $GITHUB_OUTPUT
 
           IB_URL="https://downloads.immortalwrt.org/releases/${LATEST_VER}/targets/armsr/armv8/immortalwrt-imagebuilder-${LATEST_VER}-armsr-armv8.Linux-x86_64.tar.xz"
-          echo ">>> 下载 ImageBuilder: ${IB_URL}"
           curl -fsSL --retry 3 "$IB_URL" -o imagebuilder.tar.xz
           mkdir -p imagebuilder
           tar -xf imagebuilder.tar.xz --strip-components=1 -C imagebuilder
@@ -65,11 +69,8 @@ jobs:
       - name: 注入 PassWall 软件源并下载 OpenClash / 晶晨宝盒插件包
         run: |
           cd imagebuilder
-
-          # 移除签名校验以便加载第三方 PassWall 源与本地 packages
           sed -i '/option check_signature/d' repositories.conf
 
-          # 添加 PassWall 23.05 (aarch64_generic) 官方预编译源
           cat >> repositories.conf << 'EOF'
           src/gz passwall_packages https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-23.05/aarch64_generic/passwall_packages
           src/gz passwall_luci https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-23.05/aarch64_generic/passwall_luci
@@ -77,12 +78,10 @@ jobs:
 
           mkdir -p packages
 
-          echo ">>> 下载 OpenClash 最新 .ipk..."
           OC_URL=$(curl -fsSL https://api.github.com/repos/vernesong/OpenClash/releases/latest \
             | jq -r '.assets[] | select(.name | endswith(".ipk")) | .browser_download_url' | head -n 1)
           curl -fsSL --retry 3 "$OC_URL" -o "packages/luci-app-openclash.ipk"
 
-          echo ">>> 下载 晶晨宝盒 (luci-app-amlogic) 最新 .ipk..."
           AMLOGIC_URLS=$(curl -fsSL https://api.github.com/repos/ophub/luci-app-amlogic/releases/latest \
             | jq -r '.assets[] | select(.name | endswith(".ipk")) | .browser_download_url')
           for url in $AMLOGIC_URLS; do
@@ -110,7 +109,6 @@ jobs:
             chmod 755 "$INIT_SCRIPT"
           fi
 
-          # 预置 OpenClash Mihomo (Meta) ARM64 内核，避免首次使用无外网无法下载
           mkdir -p custom_files/etc/openclash/core
           META_URL="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-arm64.tar.gz"
           if curl -fsSL --retry 3 "$META_URL" -o /tmp/clash-meta.tar.gz; then
@@ -120,23 +118,17 @@ jobs:
             fi
             chmod +x custom_files/etc/openclash/core/clash_meta || true
             rm -f /tmp/clash-meta.tar.gz
-            echo ">>> OpenClash Mihomo 内核预置成功。"
-          else
-            echo ">>> 警告：OpenClash 内核预下载失败，不影响固件打包。"
           fi
 
-      - name: 极速拼装 ImmortalWrt RootFS (约 1~2 分钟)
+      - name: 极速拼装 ImmortalWrt RootFS
         run: |
           cd imagebuilder
 
-          # 动态收集已下载的晶晨宝盒包名（兼容独立中文包或合并包）
           AMLOGIC_PKGS="luci-app-amlogic"
           if ls packages/luci-i18n-amlogic-zh-cn*.ipk >/dev/null 2>&1; then
             AMLOGIC_PKGS="$AMLOGIC_PKGS luci-i18n-amlogic-zh-cn"
           fi
 
-          # 明确排除冲突默认包，加入完整 Wi-Fi 用户态工具、USB 网卡、PassWall、OpenClash、晶晨宝盒、Argon 中文主题
-          # 注：N1 板载 BCM43455 专属驱动与 nvram 固件由下一步 ophub N1 内核包完整注入
           PACKAGES="\
             -dnsmasq -wpad-basic-mbedtls -wpad-basic-wolfssl -libustream-mbedtls -libustream-wolfssl \
             dnsmasq-full firewall4 nftables-json iptables-nft ip6tables-nft \
@@ -155,14 +147,38 @@ jobs:
             lsblk parted losetup blkid e2fsprogs dosfstools resize2fs fdisk uuidgen btrfs-progs tar gzip \
           "
 
-          make image FORCE=1 PROFILE="generic" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/custom_files"
-          ls -lh bin/targets/armsr/armv8/
+          make image PROFILE="generic" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/custom_files"
+          ls -lh bin/targets/armsr/armv8/*rootfs.tar.gz
+
+      - name: 暂存 RootFS 给 N1 打包任务
+        uses: actions/upload-artifact@v4
+        with:
+          name: n1-rootfs
+          path: imagebuilder/bin/targets/armsr/armv8/*rootfs.tar.gz
+          retention-days: 1
+
+  # ============================================================================
+  # 任务 2：在 Ubuntu 24.04 上调用 ophub 打包 N1 .img 并发布 Release
+  # ============================================================================
+  package-n1:
+    needs: build-rootfs
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: 获取上一步生成的 RootFS
+        uses: actions/download-artifact@v4
+        with:
+          name: n1-rootfs
+          path: rootfs
+
+      - name: 检查 RootFS 文件
+        run: ls -lh rootfs/
 
       - name: 打包斐讯 N1 (s905d) 专用 .img 刷机镜像
         id: package
         uses: ophub/amlogic-s9xxx-openwrt@main
         with:
-          openwrt_path: imagebuilder/bin/targets/armsr/armv8/*rootfs.tar.gz
+          openwrt_path: rootfs/*rootfs.tar.gz
           openwrt_board: s905d
           openwrt_kernel: ${{ github.event.inputs.kernel_version || '6.6.y' }}
           openwrt_ip: ${{ github.event.inputs.lan_ip || '192.168.10.1' }}
@@ -174,9 +190,11 @@ jobs:
         run: |
           mkdir -p output
           OUT_DIR="${PACKAGED_OUTPUTPATH:-out}"
-          echo ">>> 打包输出目录: ${OUT_DIR}"
-          ls -lh "${OUT_DIR}/"
-          cp -r "${OUT_DIR}"/* output/
+          if [ -d "$OUT_DIR" ] && [ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" ]; then
+            cp -r "$OUT_DIR"/* output/
+          else
+            find . -maxdepth 4 -type f \( -name "*.img.gz" -o -name "*.img" \) -not -path "./output/*" -exec cp {} output/ \;
+          fi
           ls -lh output/
           echo "RELEASE_TAG=n1-openwrt-$(date +%Y.%m.%d-%H%M)" >> $GITHUB_ENV
 
@@ -193,8 +211,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Phicomm N1 定制 OpenWrt (${{ env.RELEASE_TAG }})
           body: |
-            ### 斐讯 N1 (S905D) 极简定制 OpenWrt 固件（极速 ImageBuilder 版）
-            - **底层系统**: ImmortalWrt `${{ env.IMMORTALWRT_VER }}`
+            ### 斐讯 N1 (S905D) 极简定制 OpenWrt 固件（极速版）
+            - **底层系统**: ImmortalWrt `${{ needs.build-rootfs.outputs.immortalwrt_ver }}`
             - **打包内核**: `${{ github.event.inputs.kernel_version || '6.6.y' }}`
             - **网络架构**: 有线网口 (`eth0`) = WAN（接主路由）；板载 5G Wi-Fi (`wlan0`) = LAN（独立 DHCP）
             - **默认后台**: `http://${{ github.event.inputs.lan_ip || '192.168.10.1' }}`（账号 `root`，默认空密码首次登录请设置）
