@@ -155,7 +155,7 @@ jobs:
             lsblk parted losetup blkid e2fsprogs dosfstools resize2fs fdisk uuidgen btrfs-progs tar gzip \
           "
 
-          make image PROFILE="generic" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/custom_files"
+          make image FORCE=1 PROFILE="generic" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/custom_files"
           ls -lh bin/targets/armsr/armv8/
 
       - name: 打包斐讯 N1 (s905d) 专用 .img 刷机镜像
