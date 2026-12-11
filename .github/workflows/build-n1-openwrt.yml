@@ -183,7 +183,7 @@ jobs:
           openwrt_kernel: ${{ github.event.inputs.kernel_version || '6.6.y' }}
           openwrt_ip: ${{ github.event.inputs.lan_ip || '192.168.10.1' }}
           openwrt_size: 512/2048
-          auto_kernel: false
+          auto_kernel: true
           gh_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 整理输出镜像
