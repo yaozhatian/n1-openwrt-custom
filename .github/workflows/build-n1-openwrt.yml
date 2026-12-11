@@ -44,7 +44,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo -E apt-get -qq update
-          sudo -E apt-get -qq install -y curl wget jq xz-utils zstd file python3 rsync unzip p7zip-full
+          sudo -E apt-get -qq install -y curl wget jq xz-utils zstd file python3 rsync unzip p7zip-full qemu-utils
           sudo timedatectl set-timezone "$TZ"
 
       - name: 下载 ImmortalWrt 23.05 官方 ImageBuilder (armsr/armv8)
@@ -173,7 +173,10 @@ jobs:
       - name: 整理输出镜像
         run: |
           mkdir -p output
-          cp -r ${{ steps.package.outputs.packaged_outputpath }}/* output/
+          OUT_DIR="${PACKAGED_OUTPUTPATH:-out}"
+          echo ">>> 打包输出目录: ${OUT_DIR}"
+          ls -lh "${OUT_DIR}/"
+          cp -r "${OUT_DIR}"/* output/
           ls -lh output/
           echo "RELEASE_TAG=n1-openwrt-$(date +%Y.%m.%d-%H%M)" >> $GITHUB_ENV
 
