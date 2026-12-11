@@ -109,6 +109,14 @@ jobs:
             chmod 755 "$INIT_SCRIPT"
           fi
 
+          # 预置 ImmortalWrt 23.05 原版 mac80211 无线管理脚本（解决 armsr/armv8 缺失无线菜单与无法拉起 N1 Wi-Fi 的问题）
+          mkdir -p custom_files/lib/netifd/wireless custom_files/lib/wifi
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-23.05/package/kernel/mac80211/files/lib/netifd/wireless/mac80211.sh" \
+            -o custom_files/lib/netifd/wireless/mac80211.sh
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/immortalwrt/immortalwrt/openwrt-23.05/package/kernel/mac80211/files/lib/wifi/mac80211.sh" \
+            -o custom_files/lib/wifi/mac80211.sh
+          chmod 755 custom_files/lib/netifd/wireless/mac80211.sh custom_files/lib/wifi/mac80211.sh
+
           mkdir -p custom_files/etc/openclash/core
           META_URL="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-arm64.tar.gz"
           if curl -fsSL --retry 3 "$META_URL" -o /tmp/clash-meta.tar.gz; then
